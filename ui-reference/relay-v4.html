@@ -1,0 +1,351 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Relay · 管理模型</title><style>html{background:light-dark(#f1f2f0,#141617)}body{max-width:1120px;margin:auto;box-sizing:border-box;padding:clamp(8px,2vw,26px);display:grid;grid-template-columns:minmax(0,1fr);min-height:100dvh;align-items:center}#relay-surface .r4-frame{box-shadow:0 16px 50px #21282709,0 2px 8px #21282706}@media(min-width:760px) and (max-height:760px){body{padding:8px 15px}body #relay-surface .r4-item{padding-block:10px}body #relay-surface .r4-top{padding-block:12px}body #relay-surface .r4-group{padding-block:13px 6px}body #relay-surface .r4-bottom{padding-block:11px}body #relay-surface .r4-demo{margin:4px 0}body #relay-surface .r4-compact{padding-block:8px 3px}body #relay-surface .r4-compact .r4-item{padding-block:6px}body #relay-surface .r4-compact .r4-proposal{padding-block:6px;margin-block:4px}body #relay-surface .r4-copy{padding-block:9px}body #relay-surface .r4-first .r4-bottom{padding-block:8px}body #relay-surface .r4-compact .r4-main{gap:8px}}@media(max-width:480px){body{padding:0}}</style></head><body><style>
+#relay-surface{container-type:inline-size;min-width:0;color:light-dark(#222321,#f1f2ef);font:14px/1.5 "Segoe UI Variable","Segoe UI","Microsoft YaHei UI",sans-serif;isolation:isolate;--fg:light-dark(#222321,#f1f2ef);--paper:light-dark(#fff,#1e2021);--faint:light-dark(#fafaf9,#252729);--rule:light-dark(#e9e9e6,#383b3e);--edge:light-dark(#dedfda,#484c4e);--grey:light-dark(#535b60,#bdc3c7);--quiet:light-dark(#696f73,#a2a9af);--ink:light-dark(#232524,#f1f2f0);--accent:light-dark(#0b7365,#6ad4b5);--plum:light-dark(#7250b4,#c8afff);--lav:light-dark(#f6f3fc,#2c2736);--blue:light-dark(#3873ad,#8fc2f7);--pad:29px;--space:16px}
+#relay-surface{
+& *{box-sizing:border-box}
+& [hidden]{display:none!important}
+& .r4-frame{background:var(--paper);border-radius:18px;overflow:hidden;border:1px solid var(--edge);box-shadow:0 5px 20px #13182306,0 1px 3px #13182304}
+& button,& select,& input{font:inherit;color:inherit;letter-spacing:inherit;border:0;padding:0;margin:0;background:none}
+& button{cursor:pointer;display:inline-flex;gap:6px;align-items:center;justify-content:center;white-space:nowrap;border-radius:7px;transition:background .15s,color .15s}
+& button:hover{color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,transparent)}
+& button:focus-visible,& select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+& svg{flex:none;vertical-align:middle}
+& .r4-top,& .r4-brand,& .r4-line,& .r4-name,& .r4-write,& .r4-context,& .r4-feedback,& .r4-demo,& .r4-rowhead,& .r4-shotbar,& .r4-links{display:flex;align-items:center;gap:10px}
+& .r4-top{padding:17px var(--pad);border-bottom:1px solid var(--rule)}
+& .r4-brand{font-size:21px;font-weight:675;letter-spacing:-.8px;gap:8px;line-height:29px}
+& .r4-brand svg{color:var(--accent)}
+& .r4-crumb{border-left:1px solid var(--edge);padding-left:15px;margin-left:6px;color:var(--grey);font-size:13px;line-height:16px}
+& .r4-hot{color:var(--quiet);margin-left:auto;gap:4px}
+& .r4-hot svg{margin-left:10px}
+& kbd{font:12px/20px 'Segoe UI',sans-serif;padding:0 6px;border-radius:5px;background:var(--faint);border:1px solid var(--rule);box-shadow:0 1px 0 var(--rule)}
+& .r4-grid{display:grid;grid-template-columns:minmax(0,1.36fr) minmax(0,1fr)}
+& .r4-group{min-width:0;padding:22px var(--pad) 12px}
+& .r4-grid>.r4-group+.r4-group{border-left:1px solid var(--rule)}
+& .r4-name{font-size:17px;letter-spacing:-.2px;font-weight:620;margin:0 0 3px;line-height:1.55}
+& .r4-num{font:500 13px 'Segoe UI',sans-serif;color:var(--quiet)}
+& .r4-item{min-width:0;display:flex;align-items:flex-start;gap:11px;padding:var(--space) 0}
+& .r4-item+.r4-item{border-top:1px solid var(--rule)}
+& .r4-main{flex:1;min-width:0;overflow-wrap:anywhere}
+& .r4-dot{width:16px;height:16px;flex:none;border:1.5px solid light-dark(#a2a8ad,#737981);border-radius:50%;margin-top:4px}
+& .r4-dot.active{border:1.8px solid var(--accent);background:conic-gradient(var(--accent) 45%,transparent 45%);box-shadow:inset 0 0 0 2px var(--paper)}
+& .r4-rowhead{flex-wrap:wrap;gap:5px 9px;min-height:23px}
+& .r4-title{font-size:15px;font-weight:580;letter-spacing:-.15px;overflow-wrap:anywhere;line-height:1.55}
+& .r4-labeltext{margin:5px 0 0;font-size:13px;color:var(--grey);line-height:1.65}
+& .r4-project{font:500 12px/20px 'Segoe UI',sans-serif;gap:5px;color:var(--grey)}
+& .r4-project:hover{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 7%,transparent)}
+& .r4-project svg{color:var(--accent)}
+& .r4-project.blt svg{color:var(--blue)}
+& .r4-links{margin-left:auto;gap:5px;flex-wrap:wrap;min-width:0}
+& .r4-open{color:var(--grey);font:500 12px/19px 'Segoe UI',sans-serif;gap:4px;border:1px solid var(--edge);padding:3px 8px;background:var(--paper)}
+& .r4-open:hover{border-color:var(--accent)}
+& .r4-meta{margin-top:9px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+& .r4-inset{margin:9px 0 0;padding-left:11px;border-left:2px solid color-mix(in srgb,var(--plum) 39%,var(--paper));font-size:13px;color:var(--grey);line-height:1.6;overflow-wrap:anywhere}
+& .r4-inset .r4-hint{color:var(--plum);margin-right:7px;font-size:12px;font-weight:550}
+& .r4-respond{color:var(--plum);padding:3px 4px;font-size:12px;gap:4px}
+& .r4-respond:hover{color:var(--plum);background:color-mix(in srgb,var(--plum) 10%,transparent)}
+& .r4-proposal{background:var(--lav);padding:13px 15px 14px;border-radius:12px;margin:11px 0 13px}
+& .r4-proposal .r4-line{justify-content:space-between;gap:5px;flex-wrap:wrap}
+& .r4-by{font-size:12px;font-weight:590;color:var(--plum);display:flex;align-items:center;gap:6px}
+& .r4-idea{font-size:14px;line-height:1.7;margin:5px 0 0;overflow-wrap:anywhere}
+& .r4-stack>.r4-group+.r4-group{border-top:1px solid var(--rule)}
+& .r4-compact .r4-item{padding:10px 0;gap:10px}
+& .r4-compact .r4-main{display:grid;align-items:center;grid-template-columns:80px minmax(0,1fr) auto;gap:12px}
+& .r4-compact .r4-project{justify-self:start}
+& .r4-compact .r4-proposal{display:flex;align-items:baseline;gap:14px;padding:10px 12px;margin:5px 0 10px}
+& .r4-compact .r4-proposal .r4-line{display:contents}
+& .r4-compact .r4-proposal .r4-by{white-space:nowrap}
+& .r4-compact .r4-proposal .r4-idea{flex:1;margin:0}
+& .r4-compact .r4-proposal .r4-respond{order:2}
+& .r4-compact .r4-title{font-size:14px}
+& .r4-copy{padding:15px var(--pad);background:var(--faint);border-bottom:1px solid var(--rule);font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+& .r4-bottom{padding:16px var(--pad) 22px;border-top:1px solid var(--rule)}
+& .r4-input{border:1px solid var(--edge);border-radius:15px;padding:11px;background:var(--paper);box-shadow:0 2px 6px #17192008}
+& .r4-input:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 9%,transparent)}
+& .r4-write{gap:12px}
+& input{min-width:50px;width:100%;flex:1;font-size:15px;line-height:32px;outline:none}
+& input::placeholder{color:var(--quiet)}
+& .r4-send{width:35px;height:35px;flex:none;color:var(--paper);background:var(--ink);border-radius:10px}
+& .r4-send:hover{color:var(--paper);background:var(--accent)}
+& .r4-camera{overflow:hidden;border-radius:7px;flex:none;color:var(--grey)}
+& .r4-camera .r4-photo{display:block;object-fit:cover;width:60px;height:39px}
+& .r4-camera .r4-screen{margin:6px}
+& .r4-scope{font-size:12px;color:var(--grey)}
+& select{background:var(--faint);cursor:pointer;padding:6px 8px;border-radius:8px;max-width:100%}
+& .r4-feedback,& .r4-context{font-size:13px;color:var(--grey);gap:8px;margin:0 0 10px;overflow-wrap:anywhere}
+& .r4-feedback span,& .r4-context span{min-width:0;flex:1}
+& .r4-context{padding:6px 9px;border-radius:9px;background:var(--lav);color:var(--plum)}
+& .r4-feedback button,& .r4-context button{padding:4px 6px}
+& .r4-shot{text-align:center;margin-bottom:12px}
+& .r4-shot .r4-photo,& .r4-desktop .r4-photo{width:100%;height:auto;max-height:340px;object-fit:contain;border-radius:12px}
+& .r4-shotbar{justify-content:space-between;flex-wrap:wrap;font-size:12px;color:var(--grey);margin:6px 0}
+& .r4-shotbar button{padding:5px}
+& .r4-desktop{display:grid;justify-items:center;align-content:center;gap:20px;background:linear-gradient(145deg,#b2d2ce,#5f8c89 53%,#315466);min-height:535px;padding:18px}
+& .r4-desktop button{background:var(--paper);color:var(--fg);padding:11px 16px;border-radius:12px;box-shadow:0 6px 25px #15202333}
+& .r4-desktop button:hover{color:var(--accent)}
+& .r4-demo{justify-content:center;flex-wrap:wrap;margin:12px 0 4px;font-size:12px;gap:6px 10px;color:var(--quiet)}
+& .r4-version{border-left:1px solid var(--edge);padding-left:10px}
+& .r4-replay{font-weight:550;color:var(--accent);padding:6px 8px}
+}
+@container(max-width:840px){
+#relay-surface .r4-group{padding:16px 18px 10px}
+#relay-surface .r4-grid{grid-template-columns:minmax(0,1.22fr) minmax(0,1fr)}
+#relay-surface .r4-top{padding:14px 18px}
+#relay-surface .r4-bottom{padding:14px 18px}
+#relay-surface .r4-item{gap:9px}
+}
+@container(max-width:665px){
+#relay-surface .r4-grid{display:block}
+#relay-surface .r4-grid>.r4-group+.r4-group{border-left:0;border-top:1px solid var(--rule)}
+#relay-surface .r4-compact .r4-main{grid-template-columns:minmax(0,1fr);gap:4px}
+#relay-surface .r4-compact .r4-links{margin-left:0}
+#relay-surface .r4-compact .r4-proposal{display:block}
+#relay-surface .r4-compact .r4-proposal .r4-line{display:flex}
+#relay-surface .r4-compact .r4-proposal .r4-idea{margin-top:5px}
+#relay-surface .r4-label{display:none}
+#relay-surface .r4-version{border:0;padding:0}
+}
+@container(max-width:465px){
+#relay-surface .r4-write{flex-wrap:wrap;gap:7px}
+#relay-surface .r4-scope{order:5;flex-basis:100%}
+#relay-surface .r4-top{padding:12px}
+#relay-surface .r4-bottom{padding:12px}
+#relay-surface .r4-crumb{margin:0;padding-left:10px}
+#relay-surface .r4-brand{font-size:19px}
+#relay-surface input{font-size:16px}
+#relay-surface .r4-hot svg{margin-left:3px}
+#relay-surface .r4-meta{gap:6px}
+#relay-surface .r4-open{padding-inline:5px}
+}
+@media(pointer:coarse){#relay-surface button,#relay-surface select{min-height:44px}#relay-surface .r4-send{width:44px}}
+#relay-surface .r4-first .r4-bottom{border-top:0;padding-bottom:16px;border-bottom:1px solid var(--rule)}
+#relay-surface .r4-demo button:disabled{opacity:.5;cursor:default}
+#relay-surface .r4-compact .r4-labeltext{margin-top:2px}
+#relay-surface .r4-compact .r4-inset{margin:4px 0 0}
+#relay-surface .r4-compact{padding-block:13px}
+#relay-surface .r4-shot svg,#relay-surface .r4-desktop svg{width:100%;height:auto}
+#relay-surface .r4-meta .r4-project:only-child{margin-top:-4px}
+</style>
+<div id="relay-surface">
+<div class="r4-frame" aria-label="Relay">
+<div class="r4-window">
+<header class="r4-top">
+<span class="r4-brand"><svg width="27" height="27" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M2 17 12 3h9L11 17H2zm10 0L22 3h8L20 17l9 12H19zM2 29l8-11 5 6-4 5z"/></svg>Relay</span>
+<span class="r4-crumb">全局</span>
+<button type="button" class="r4-hot" data-action="hide" aria-label="收起 Relay"><kbd>Alt</kbd><kbd>R</kbd><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 12h14"/></svg></button>
+</header>
+<div class="r4-model"></div>
+<div class="r4-bottom">
+<div class="r4-feedback" role="status" aria-live="polite" hidden></div>
+<div class="r4-shot" hidden></div>
+<form class="r4-input">
+<div class="r4-context" hidden></div>
+<div class="r4-write">
+<button type="button" class="r4-camera" aria-label="查看唤起时的示例画面" data-action="image"></button>
+<input autocomplete="off" aria-label="对管理模型说" placeholder="跟 Relay 说…" maxlength="1500">
+<label class="r4-scope"><select aria-label="输入范围"><option value="all">全局</option><option value="blt">BLTINC</option><option value="relay">Relay</option></select></label>
+<button type="submit" class="r4-send" aria-label="发送"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M12 20V4M5 11l7-7 7 7"/></svg></button>
+</div>
+</form>
+</div>
+</div>
+<div class="r4-desktop" hidden></div>
+</div>
+<div class="r4-demo"><span class="r4-label">交互原型</span><span class="r4-version"></span><button type="button" class="r4-replay" data-action="replay">模拟管理模型更新</button></div>
+</div>
+<script>
+(()=>{
+const root=document.getElementById('relay-surface')
+const q=s=>root.querySelector(s)
+const model=q('.r4-model'),win=q('.r4-window'),bottom=q('.r4-bottom'),desk=q('.r4-desktop'),input=q('input'),select=q('select'),pic=q('.r4-shot'),camera=q('.r4-camera'),context=q('.r4-context'),notice=q('.r4-feedback')
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const icon=(d,n=16,c='')=>'<svg class="'+c+'" width="'+n+'" height="'+n+'" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="'+d+'"/></svg>'
+const x=icon('M6 6l12 12M18 6 6 18'),external=icon('M6 18 18 6M7 6h11v11',13),arrow=icon('M9 5 3 11l6 6M3 11h11q7 0 7 8',14)
+const star=icon('M10 2q1 9 9 10-8 1-9 10-1-9-9-10 8-1 9-10ZM20 2v6m-3-3h6',17)
+const screen=icon('M3 4h18v13H3zM12 17v3M8 20h8',19,'r4-screen')
+const sample=`<svg class="r4-photo" viewBox="0 0 660 394" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="模拟测试反馈，重开后测量线消失，测试使用的是版本 112">
+<rect width="660" height="394" fill="#f5f6f8"/>
+<rect width="660" height="54" fill="#ffffff"/><g font-family="Segoe UI,Microsoft YaHei UI,sans-serif">
+<text x="22" y="34" font-size="18" font-weight="600" fill="#182330">BLTINC　/　测试反馈</text><text x="555" y="33" font-size="14" fill="#667385">示例桌面</text>
+<circle cx="44" cy="101" r="19" fill="#346fa3"/><text x="36" y="107" font-size="16" fill="white">测</text>
+<text x="77" y="88" font-size="13" fill="#526679">测试同事　14:31</text>
+<rect x="76" y="100" width="488" height="48" rx="10" fill="#fff"/><text x="90" y="130" font-size="16" fill="#202733">重开之后，测量线还是没了。今天那个修复生效了吗？</text>
+<rect x="76" y="161" width="408" height="210" rx="7" fill="#1b2432"/><path d="M76 196H484" stroke="#394456"/>
+<text x="90" y="185" fill="#ccd5e9" font-size="14">BLTINC　/　sample-08</text><text x="381" y="185" fill="#b0eed6" font-size="15">Build #112</text>
+<g fill="none" transform="translate(218 281) rotate(-24)"><ellipse rx="112" ry="70" fill="#1c3549"/><ellipse rx="97" ry="60" fill="#225b7b"/><ellipse rx="78" ry="50" fill="#228d9d"/><ellipse rx="52" ry="36" fill="#52c6ab"/><ellipse rx="32" ry="24" fill="#e8de8a"/><ellipse rx="15" ry="10" fill="#fff1c8"/></g><path d="M351 209V353" stroke="#495266"/><text x="370" y="232" fill="#cbd4e2" font-size="14">测量图层</text><text x="370" y="264" font-size="13" fill="#9ca8bc">线段　01</text><text x="370" y="288" font-size="13" fill="#9ca8bc">长度　212 px</text></g></svg>`
+const projects={blt:'BLTINC',relay:'Relay',all:'全局'}
+// Example session handles. The view cannot supply a command or executable path.
+const destinations=new Map([
+['release',{name:'日常版更新',label:'Pi CLI'}],
+['observe',{name:'相机采样',label:'Pi CLI'}],
+['camera',{name:'相机草稿',label:'Codex GUI'}],
+['assist',{name:'唤起焦点',label:'Codex GUI'}]
+])
+const work=[
+{id:'build',scope:'blt',title:'核对日常版更新',text:'三项修复都通过了局部测试，日常版还没更新。',suggest:'先用你平时的入口复测。',links:['release']},
+{id:'focus',scope:'relay',title:'修复首次唤起时丢字',text:'已复现，正在检查输入框获得焦点的时机。',links:['assist']},
+{id:'camera',scope:'blt',title:'排查切换相机时的停顿',text:'保留了草稿。修改暂停，采样继续。',links:['camera','observe']}
+]
+const todo=[
+{id:'review',scope:'blt',title:'确认报告里的单位'},
+{id:'display',scope:'relay',title:'试一下双屏唤起'}
+]
+const idea={kind:'proposal',id:'voice',text:'以后我汇报时，先告诉你哪些改动已经能用，再说我做了什么。你觉得呢？'}
+const idea2={kind:'proposal',id:'tool',text:'可以让 Relay 跟着鼠标所在的屏幕出现，省去每次找窗口的麻烦。'}
+const items=(entries,mode)=>entries.map(t=>({...t,kind:'item',mode}))
+const section=(name,entries,dense=false)=>({kind:'section',name,entries,dense})
+// Two example view descriptions from the manager. The host owns input and external destinations.
+const frames=[
+{label:'全局概览',position:'end',placeholder:'跟 Relay 说…',nodes:[
+{kind:'columns',children:[section('在做',items(work,'active')),section('待办',[idea,...items(todo,'plain')])]}
+]},
+{label:'管理模型已调整呈现',position:'start',placeholder:'你想让我再看看什么？',nodes:[
+{kind:'text',text:'你让我保留的相机草稿还在。采样照常进行，没有继续修改。'},
+section('在做',items([
+{...work[2],text:'修改暂停，仍在采样。'},
+{...work[0],text:'日常版还没更新。'},
+{...work[1],text:''}],'active'),true),
+section('待办',[...items(todo,'plain'),idea,idea2],true)
+]}
+]
+let frameIndex=0,scope='all',topic=null,opened=false,composing=false
+const drafts=new Map(),messages=new Map(),images=new Map([['all','sample'],['blt','sample']])
+const key=()=>scope+'/'+(topic?.id||'')
+const btn=(action,value,text,c,label)=>'<button type="button" class="'+c+'" data-action="'+action+'" data-value="'+esc(value)+'" aria-label="'+esc(label)+'">'+text+'</button>'
+const project=p=>btn('scope',p,(p==='blt'?icon('M4 7 12 2l8 5v10l-8 5-8-5zM4 7l8 5 8-5m-8 5v10',14):icon('M2 13 9 3h6L8 13zm8 0 7-10h6l-7 10 7 8h-7zM2 21l5-7 4 5-2 2z',14))+esc(projects[p]),'r4-project '+p,'对 '+projects[p]+' 说')
+function links(ids=[]){
+const buttons=ids.filter(id=>destinations.has(id)).map(id=>{
+const dest=destinations.get(id)
+return btn('open',id,esc(dest.label)+external,'r4-open','在外部 '+dest.label+' 打开「'+dest.name+'」')
+})
+return buttons.length?'<span class="r4-links">'+buttons.join('')+'</span>':''
+}
+const targets=new Map()
+function discuss(t,kind){
+const id=t.id+'-'+kind
+targets.set(id,{id,scope:kind==='proposal'?'all':t.scope,title:kind==='proposal'?t.text:t.title+' · '+t.suggest})
+return btn('about',id,arrow+'聊聊','r4-respond','和管理模型讨论这条建议')
+}
+function paintNode(node){
+switch(node.kind){
+case 'columns':return '<div class="r4-grid">'+node.children.map(paintNode).join('')+'</div>'
+case 'text':return '<div class="r4-copy">'+esc(node.text)+'</div>'
+case 'section':return '<section class="r4-group'+(node.dense?' r4-compact':'')+'"><h2 class="r4-name">'+esc(node.name)+'<span class="r4-num">'+node.entries.length+'</span></h2>'+node.entries.map(t=>paintNode({...t,compact:node.dense})).join('')+'</section>'
+case 'proposal':return '<div class="r4-proposal"><div class="r4-line"><span class="r4-by">'+star+'主动建议</span>'+discuss(node,'proposal')+'</div><p class="r4-idea">'+esc(node.text)+'</p></div>'
+case 'item':{
+const title='<div class="r4-title">'+esc(node.title)+'</div>'
+const desc=node.text?'<div class="r4-labeltext">'+esc(node.text)+'</div>':''
+const nested=node.suggest?'<div class="r4-inset"><span class="r4-hint">建议</span>'+esc(node.suggest)+'　'+discuss(node,'project')+'</div>':''
+const proj=project(node.scope),launch=links(node.links)
+const content=node.compact?proj+'<div>'+title+desc+nested+'</div>'+launch:'<div class="r4-rowhead">'+title+'</div>'+desc+nested+'<div class="r4-meta">'+proj+launch+'</div>'
+return '<div class="r4-item" data-item="'+esc(node.id)+'"><span aria-hidden="true" class="r4-dot '+(node.mode==='active'?'active':'')+'"></span><div class="r4-main">'+content+'</div></div>'
+}
+default:return ''
+}
+}
+function present(frame){
+const focus=document.activeElement===input
+const selection=[input.selectionStart,input.selectionEnd]
+targets.clear()
+model.innerHTML='<div class="r4-stack">'+frame.nodes.map(paintNode).join('')+'</div>'
+if(frame.position==='start')bottom.after(model)
+else bottom.before(model)
+win.classList.toggle('r4-first',frame.position==='start')
+q('.r4-version').textContent=frame.label
+q('.r4-replay').textContent=frameIndex?'回到初始呈现':'模拟管理模型更新'
+input.placeholder=topic?'就这条建议说…':frame.placeholder
+if(focus){input.focus({preventScroll:true});input.setSelectionRange(...selection)}
+}
+const photo=()=>images.get(scope)==='sample'?sample:'<img class="r4-photo" alt="本地图片" src="'+esc(images.get(scope))+'">'
+function picture(){
+const visible=images.has(scope)
+camera.innerHTML=visible?photo():screen
+camera.setAttribute('aria-label',visible?'查看当前画面':'带上示例画面')
+pic.hidden=!visible||!opened
+pic.innerHTML=pic.hidden?'':photo()+'<div class="r4-shotbar"><span>'+(images.get(scope)==='sample'?'唤起时的画面 · 示例':'本地图片 · 仅预览')+'</span>'+btn('remove','','移除画面','','移除画面')+btn('image','','收起','','收起画面')+'</div>'
+}
+function feedback(s='',editable=false){
+notice.hidden=!s
+notice.innerHTML=s?'<span>'+esc(s)+'</span>'+(editable?btn('edit','','继续编辑','','继续编辑'):'')+btn('dismiss','',x,'','关闭提示'):''
+}
+function change(next,ref=null){
+drafts.set(key(),input.value)
+scope=next;topic=ref;select.value=scope;opened=false
+input.value=drafts.get(key())||''
+context.hidden=!topic
+context.innerHTML=topic?'<span>'+esc(topic.title)+'</span>'+btn('unset','',x,'','取消本次引用'):''
+input.placeholder=topic?'就这条建议说…':frames[frameIndex].placeholder
+const old=messages.get(key())
+feedback(old?old+'　·　演示消息未发送':'',!!old)
+picture()
+input.focus()
+}
+function requestOpen(id){
+const dest=destinations.get(id)
+if(!dest)return
+feedback('演示中未启动外部程序。此入口指向 '+dest.label+' 的「'+dest.name+'」原会话。')
+}
+function toggle(){
+win.hidden=!win.hidden;desk.hidden=!win.hidden
+q('.r4-replay').disabled=win.hidden
+if(win.hidden){
+desk.innerHTML=sample+btn('hide','','过来看看　<kbd>Alt + R</kbd>','','呼出 Relay')
+desk.querySelector('button').focus({preventScroll:true})
+}else{
+desk.innerHTML=''
+input.focus({preventScroll:true})
+}
+}
+root.addEventListener('click',ev=>{
+const button=ev.target.closest('[data-action]')
+if(!button)return
+const a=button.dataset.action,v=button.dataset.value
+switch(a){
+case 'replay':frameIndex=1-frameIndex;present(frames[frameIndex]);break
+case 'hide':toggle();break
+case 'open':requestOpen(v);break
+case 'about':{const target=targets.get(v);if(target)change(target.scope,target);break}
+case 'scope':change(v);break
+case 'unset':change(scope);break
+case 'image':if(!images.has(scope)){images.set(scope,'sample');opened=true}else opened=!opened;picture();break
+case 'remove':images.delete(scope);opened=false;picture();input.focus();break
+case 'edit':input.value=[messages.get(key()),input.value].filter(Boolean).join(' ');messages.delete(key());drafts.set(key(),input.value);feedback();input.focus();break
+case 'dismiss':if(notice.querySelector('[data-action="edit"]'))messages.delete(key());feedback();break
+}
+})
+input.addEventListener('compositionstart',()=>composing=true)
+input.addEventListener('compositionend',()=>composing=false)
+select.addEventListener('change',()=>change(select.value))
+q('form').addEventListener('submit',ev=>{
+ev.preventDefault()
+if(composing)return
+const s=input.value.trim()
+if(!s){input.focus();return}
+messages.set(key(),s)
+feedback(s+'　·　演示消息未发送',true)
+input.value='';drafts.delete(key());input.focus()
+})
+input.addEventListener('paste',ev=>{
+const img=Array.from(ev.clipboardData?.files||[]).find(f=>['image/png','image/jpeg','image/webp'].includes(f.type))
+if(!img)return
+ev.preventDefault()
+const which=scope,reader=new FileReader()
+reader.onload=()=>{images.set(which,reader.result);if(which===scope){opened=true;picture()}}
+reader.readAsDataURL(img)
+})
+document.addEventListener('keydown',ev=>{
+if(composing||ev.isComposing||ev.repeat||!root.getClientRects().length)return
+if(ev.altKey&&ev.code==='KeyR'){ev.preventDefault();toggle()}
+else if(!win.hidden&&ev.key==='Escape'&&ev.target!==select){
+ev.preventDefault()
+if(opened){opened=false;picture()}
+else if(!notice.hidden)feedback()
+else if(topic)change(scope)
+else toggle()
+}
+})
+present(frames[0]);picture()
+const design={pad:27,space:16}
+function style(){root.style.setProperty('--pad',design.pad+'px');root.style.setProperty('--space',design.space+'px')}
+style()
+if(globalThis.Tweak){const t=new Tweak({container:root,onChange:style});t.addSlider(design,'pad',{label:'左右留白',min:16,max:40,step:1,unit:'px'});t.addSlider(design,'space',{label:'条目间距',min:9,max:22,step:1,unit:'px'})}
+})()
+</script></body></html>
