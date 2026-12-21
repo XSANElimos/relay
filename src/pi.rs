@@ -11,7 +11,7 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitSta
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -22,8 +22,11 @@ const SESSION_ID: &str = "relay-manager";
 const MAX_JSONL_BYTES: usize = 64 * 1024 * 1024;
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+const FRESH_DIRECTORY_ATTEMPTS: usize = 16;
 const EMBEDDED_RELAY_EXTENSION: &str = include_str!("relay.ts");
 const EMBEDDED_MODELS: &str = include_str!("../models.md");
+static FRESH_DIRECTORY_SEQUENCE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 enum PiEvent {
     Record(Value),
@@ -38,6 +41,7 @@ enum FrameRead {
     Eof,
 }
 
+#[cfg_attr(test, derive(Debug))]
 struct PiPaths {
     root: PathBuf,
     sessions: PathBuf,
@@ -57,6 +61,79 @@ impl PiPaths {
             root,
         }
     }
+
+    fn from_root_with_workspace(root: PathBuf, workspace: PathBuf) -> Self {
+        Self {
+            workspace,
+            ..Self::from_root(root)
+        }
+    }
+
+    fn with_chat(mut self, raw: Option<OsString>) -> Result<Self, String> {
+        let Some(raw) = raw else {
+            return Ok(self);
+        };
+        const INVALID: &str = "RELAY_CHAT 非法：必须为 1 到 48 字节的 Unicode 文本，仅允许小写 ASCII 字母 a-z、数字 0-9、下划线 _ 和连字符 -";
+        let chat = raw.to_str().ok_or_else(|| INVALID.to_owned())?;
+        let bytes = chat.as_bytes();
+        if bytes.is_empty()
+            || bytes.len() > 48
+            || !bytes.iter().copied().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+            })
+        {
+            return Err(INVALID.to_owned());
+        }
+        self.sessions = self.root.join(format!("sessions-{chat}"));
+        Ok(self)
+    }
+}
+
+fn reserve_fresh_sessions(
+    root: &Path,
+    fresh_sessions: &mut Option<PathBuf>,
+) -> Result<PathBuf, String> {
+    if let Some(path) = fresh_sessions.as_ref() {
+        let metadata = fs::metadata(path).map_err(|error| {
+            format!("已分配的 fresh 会话目录不可用 {}：{error}", path.display())
+        })?;
+        if !metadata.is_dir() {
+            return Err(format!(
+                "已分配的 fresh 会话路径不是目录：{}",
+                path.display()
+            ));
+        }
+        return Ok(path.clone());
+    }
+
+    for _ in 0..FRESH_DIRECTORY_ATTEMPTS {
+        let counter = FRESH_DIRECTORY_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| format!("无法取得 fresh 会话目录时间：{error}"))?
+            .as_nanos();
+        let path = root.join(format!(
+            "sessions-fresh-{}.{nanos}-{counter}",
+            std::process::id()
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => {
+                *fresh_sessions = Some(path.clone());
+                return Ok(path);
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "无法创建 fresh 会话目录 {}：{error}",
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    Err(format!(
+        "无法分配 fresh 会话目录：连续 {FRESH_DIRECTORY_ATTEMPTS} 次命名冲突"
+    ))
 }
 
 fn extension_path(root: &Path, embedded: &str) -> PathBuf {
@@ -89,11 +166,24 @@ pub struct Pi {
 }
 
 impl Pi {
-    pub fn start() -> Result<Self, String> {
+    pub fn start(fresh_sessions: &mut Option<PathBuf>, workspace: &Path) -> Result<Self, String> {
         let root = root_from_env(env::var_os("RELAY_HOME"), env::var_os("LOCALAPPDATA"))?;
-        let paths = PiPaths::from_root(root);
+        let workspace = crate::settings::validate_workspace(workspace)?;
+        let raw_chat = env::var_os("RELAY_CHAT");
+        let fresh = raw_chat.as_deref() == Some(OsStr::new("fresh"));
+        let mut paths = if fresh {
+            PiPaths::from_root_with_workspace(root, workspace)
+        } else {
+            PiPaths::from_root_with_workspace(root, workspace).with_chat(raw_chat)?
+        };
         let model = resolve_model(env::var_os("RELAY_MODEL"))?;
         let (entry, kind) = resolve_entry(env::var_os("RELAY_PI"), env::var_os("APPDATA"))?;
+
+        prepare_directories(&paths, !fresh)?;
+        let lock = acquire_lock(&paths.lock)?;
+        if fresh {
+            paths.sessions = reserve_fresh_sessions(&paths.root, fresh_sessions)?;
+        }
         let launch = resolve_launch(
             entry,
             kind,
@@ -102,9 +192,6 @@ impl Pi {
             model.as_deref(),
             EMBEDDED_MODELS,
         )?;
-
-        prepare_directories(&paths)?;
-        let lock = acquire_lock(&paths.lock)?;
         ensure_extension(&paths.extension, EMBEDDED_RELAY_EXTENSION.as_bytes())?;
         spawn_pi(&launch, &paths, lock)
     }
@@ -366,8 +453,8 @@ fn build_pi_args(paths: &PiPaths, model: Option<&str>, prompt: &str) -> Vec<OsSt
         "--no-approve".into(),
         "--no-prompt-templates".into(),
         "--tools".into(),
-        "relay_suggest,relay_wake,relay_present".into(),
-        "--append-system-prompt".into(),
+        "relay_suggest,relay_wake,relay_present,relay_read,relay_save".into(),
+        "--system-prompt".into(),
         prompt.into(),
         "--offline".into(),
     ];
@@ -378,10 +465,13 @@ fn build_pi_args(paths: &PiPaths, model: Option<&str>, prompt: &str) -> Vec<OsSt
     args
 }
 
-fn prepare_directories(paths: &PiPaths) -> Result<(), String> {
-    for directory in [&paths.root, &paths.sessions, &paths.workspace] {
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("无法创建 Pi 工作目录 {}：{error}", directory.display()))?;
+fn prepare_directories(paths: &PiPaths, prepare_sessions: bool) -> Result<(), String> {
+    fs::create_dir_all(&paths.root)
+        .map_err(|error| format!("无法创建 Pi 数据目录 {}：{error}", paths.root.display()))?;
+    if prepare_sessions {
+        fs::create_dir_all(&paths.sessions).map_err(|error| {
+            format!("无法创建 Pi 会话目录 {}：{error}", paths.sessions.display())
+        })?;
     }
     Ok(())
 }
@@ -455,6 +545,8 @@ fn spawn_pi(launch: &LaunchCommand, paths: &PiPaths, lock: File) -> Result<Pi, S
     command
         .args(&launch.args)
         .current_dir(&paths.workspace)
+        .env("RELAY_HOME", &paths.root)
+        .env("RELAY_WORKSPACE", &paths.workspace)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -867,6 +959,139 @@ mod tests {
     }
 
     #[test]
+    fn chat_defaults_and_selects_sibling_sessions_directories() {
+        let root = PathBuf::from(r"D:\Relay Home");
+        let default_paths = PiPaths::from_root(root.clone())
+            .with_chat(None)
+            .expect("default chat");
+        assert_eq!(default_paths.sessions, root.join("sessions"));
+
+        let first = PiPaths::from_root(root.clone())
+            .with_chat(Some(OsString::from("work-01_a")))
+            .expect("valid chat");
+        let second = PiPaths::from_root(root.clone())
+            .with_chat(Some(OsString::from("work-01_b")))
+            .expect("second valid chat");
+
+        assert_eq!(first.sessions, root.join("sessions-work-01_a"));
+        assert_eq!(second.sessions, root.join("sessions-work-01_b"));
+        assert_eq!(first.sessions.parent(), Some(root.as_path()));
+        assert_eq!(second.sessions.parent(), Some(root.as_path()));
+        assert_ne!(first.sessions, second.sessions);
+        assert_ne!(first.sessions, default_paths.sessions);
+        assert_eq!(first.root, default_paths.root);
+        assert_eq!(first.workspace, default_paths.workspace);
+        assert_eq!(first.extension, default_paths.extension);
+        assert_eq!(first.lock, default_paths.lock);
+    }
+
+    #[test]
+    fn chat_accepts_allowed_minimum_and_maximum_lengths() {
+        let root = PathBuf::from(r"D:\Relay Home");
+        let minimum = PiPaths::from_root(root.clone())
+            .with_chat(Some(OsString::from("a")))
+            .expect("minimum chat");
+        assert_eq!(minimum.sessions, root.join("sessions-a"));
+
+        let maximum = "z9_-".repeat(12);
+        assert_eq!(maximum.len(), 48);
+        let paths = PiPaths::from_root(root.clone())
+            .with_chat(Some(OsString::from(maximum.clone())))
+            .expect("maximum chat");
+        assert_eq!(paths.sessions, root.join(format!("sessions-{maximum}")));
+    }
+
+    #[test]
+    fn fresh_sessions_allocate_unique_directories_and_reuse_the_manager_slot() {
+        let root = TestDir::new("fresh-session-slot");
+        let mut first_slot = None;
+        let first =
+            reserve_fresh_sessions(root.path(), &mut first_slot).expect("first fresh sessions");
+        assert_eq!(first_slot.as_ref(), Some(&first));
+        assert_eq!(first.parent(), Some(root.path()));
+        let first_name = first
+            .file_name()
+            .and_then(OsStr::to_str)
+            .expect("fresh name");
+        assert!(first_name.starts_with(&format!("sessions-fresh-{}.", std::process::id())));
+
+        let reused =
+            reserve_fresh_sessions(root.path(), &mut first_slot).expect("reuse fresh sessions");
+        assert_eq!(reused, first);
+
+        let mut second_slot = None;
+        let second =
+            reserve_fresh_sessions(root.path(), &mut second_slot).expect("second fresh sessions");
+        assert_ne!(second, first);
+        assert_eq!(second.parent(), Some(root.path()));
+
+        fs::remove_dir(&first).expect("remove allocated fresh sessions");
+        let error = reserve_fresh_sessions(root.path(), &mut first_slot)
+            .expect_err("missing allocated fresh sessions must not be replaced");
+        assert!(error.contains("已分配的 fresh 会话目录不可用"), "{error}");
+    }
+
+    #[test]
+    fn fresh_sessions_preserve_legacy_sessions_fresh_directory() {
+        let root = TestDir::new("fresh-session-legacy");
+        let legacy = root.path().join("sessions-fresh");
+        fs::create_dir(&legacy).expect("create legacy sessions-fresh");
+        fs::write(legacy.join("marker.txt"), b"keep").expect("write legacy marker");
+
+        let mut slot = None;
+        let allocated =
+            reserve_fresh_sessions(root.path(), &mut slot).expect("allocate fresh sessions");
+        assert_ne!(allocated, legacy);
+        assert_eq!(
+            fs::read(legacy.join("marker.txt")).expect("read legacy marker"),
+            b"keep"
+        );
+    }
+
+    #[test]
+    fn chat_rejects_invalid_values_with_reusable_rules() {
+        let root = PathBuf::from(r"D:\Relay Home");
+        let overlong = "a".repeat(49);
+        let invalid = [
+            "",
+            "../",
+            r"C:\Relay",
+            "/absolute",
+            "chat:name",
+            "UpperCase",
+            "非ASCII",
+            overlong.as_str(),
+        ];
+        for raw in invalid {
+            let error = PiPaths::from_root(root.clone())
+                .with_chat(Some(OsString::from(raw)))
+                .expect_err("invalid chat");
+            assert!(error.contains("RELAY_CHAT"), "{raw:?}: {error}");
+            assert!(error.contains("1 到 48 字节"), "{raw:?}: {error}");
+            assert!(error.contains("a-z"), "{raw:?}: {error}");
+            assert!(error.contains("0-9"), "{raw:?}: {error}");
+            assert!(error.contains('_'), "{raw:?}: {error}");
+            assert!(error.contains('-'), "{raw:?}: {error}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chat_rejects_non_unicode_value() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let raw = OsString::from_wide(&[0xd800]);
+        let error = PiPaths::from_root(PathBuf::from(r"D:\Relay Home"))
+            .with_chat(Some(raw))
+            .expect_err("non-Unicode chat");
+        assert!(error.contains("RELAY_CHAT"));
+        assert!(error.contains("a-z"));
+        assert!(error.contains("0-9"));
+        assert!(error.contains('_'));
+        assert!(error.contains('-'));
+    }
+
+    #[test]
     fn model_is_optional_and_requires_provider_and_model() {
         assert_eq!(resolve_model(None).expect("no model"), None);
         assert_eq!(
@@ -886,8 +1111,24 @@ mod tests {
     }
 
     #[test]
+    fn custom_workspace_changes_pi_cwd_and_shared_paths() {
+        let root = PathBuf::from(r"D:\Relay Home");
+        let workspace = PathBuf::from(r"D:\Documents\Relay Work");
+        let paths = PiPaths::from_root_with_workspace(root.clone(), workspace.clone());
+        assert_eq!(paths.root, root);
+        assert_eq!(paths.sessions, root.join("sessions"));
+        assert_eq!(paths.workspace, workspace);
+        assert_eq!(paths.lock, root.join("pi.lock"));
+    }
+
+    #[test]
     fn args_match_the_expected_rpc_contract() {
         let paths = PiPaths::from_root(PathBuf::from(r"D:\Relay Home"));
+        let expected_extension =
+            extension_path(Path::new(r"D:\Relay Home"), EMBEDDED_RELAY_EXTENSION);
+        let expected_extension = expected_extension
+            .to_str()
+            .expect("expected extension path should be UTF-8");
         let args = arg_strings(&build_pi_args(
             &paths,
             Some("provider/model"),
@@ -902,21 +1143,39 @@ mod tests {
             r"D:\Relay Home\sessions",
             "--no-extensions",
             "-e",
-            r"D:\Relay Home\relay-50d4b054852968e6.ts",
+            expected_extension,
             "--no-mcp",
             "--no-skills",
             "--no-context-files",
             "--no-approve",
             "--no-prompt-templates",
             "--tools",
-            "relay_suggest,relay_wake,relay_present",
-            "--append-system-prompt",
+            "relay_suggest,relay_wake,relay_present,relay_read,relay_save",
+            "--system-prompt",
             "embedded models",
             "--offline",
             "--model",
             "provider/model",
         ];
         assert_eq!(args, expected);
+    }
+
+    #[test]
+    fn embedded_management_prompt_is_passed_as_the_system_prompt() {
+        let paths = PiPaths::from_root(PathBuf::from(r"D:\Relay Home"));
+        let args = arg_strings(&build_pi_args(&paths, None, EMBEDDED_MODELS));
+        let prompt_index = args
+            .iter()
+            .position(|value| value == "--system-prompt")
+            .expect("system prompt flag");
+        assert_eq!(args[prompt_index + 1], EMBEDDED_MODELS);
+        assert!(EMBEDDED_MODELS.contains("你是用户在 Relay 里的长期私人助理"));
+        assert!(EMBEDDED_MODELS.contains("替用户记好待办、安排事情、适时出主意"));
+        assert!(EMBEDDED_MODELS.contains("新对话没有旧聊天，同一工作区的资料仍可查阅"));
+        assert!(!EMBEDDED_MODELS.contains("请保存"));
+        assert!(!EMBEDDED_MODELS.contains("请复盘"));
+        assert!(!EMBEDDED_MODELS.contains("请自我改进"));
+        assert!(!EMBEDDED_MODELS.contains("请了解用户"));
     }
 
     #[test]

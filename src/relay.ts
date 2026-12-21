@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+
 const nonEmptyString = (description: string) => ({
   type: "string",
   minLength: 1,
@@ -570,9 +573,6 @@ export default function relayExtension(pi: any) {
     description:
       "向用户提出一条独立建议，说明观察依据、可能影响和可选做法。建议不会改变任务、权限、预算，也不表示用户已经同意执行。",
     promptSnippet: "向用户提出一条有依据的独立建议",
-    promptGuidelines: [
-      "使用 relay_suggest 时只提出建议，不要声称用户已经同意执行，也不要自行改变任务范围或权限。",
-    ],
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -612,9 +612,6 @@ export default function relayExtension(pi: any) {
     description:
       "申请一次有具体理由的延迟复核。只有用户在 Relay 点击“允许一次”后，到期且 Pi 空闲时才会发送一条明确标为非用户授权的系统提醒；不会自动同意、覆盖已有预约或续约。",
     promptSnippet: "在有具体理由时预约一次未来复核",
-    promptGuidelines: [
-      "使用 relay_wake 时说明具体理由和正整数延迟秒数；预约不等于已获授权，也不要假设用户已经允许。",
-    ],
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -695,4 +692,336 @@ export default function relayExtension(pi: any) {
       };
     },
   });
+
+  pi.registerTool({
+    name: "relay_read", label: "读取资料",
+    description: "只读工作区相对路径下的目录或 UTF-8 文本，或读取按逻辑名称保存的文本及历史版本。空参分页列出根目录文件与已保存物的当前版本；path 与 name 互斥。",
+    promptSnippet: "按需读取工作区资料或已保存文本，空参查看可用内容",
+    parameters: { type: "object", additionalProperties: false, properties: {
+      path: { type: "string", minLength: 1, description: "工作区内的相对路径；根用 . 或省略，不得是链接或隐藏路径" },
+      name: { type: "string", minLength: 1, maxLength: 240, description: "已保存文本的逻辑名称；与 path 互斥" },
+      version: { type: "integer", minimum: 1, description: "已保存文本的正整数版本号；省略读取最新版本" },
+      offset: { type: "integer", minimum: 0, description: "分页起始偏移，默认 0；目录每页 50 项，文本每页 16384 个 Unicode 字符" },
+    }},
+    async execute(_toolCallId: string, params: any, signal?: any) {
+      try {
+        relayAbort(signal);
+        const input = relayObject(params);
+        relayKeys(input, ["path", "name", "version", "offset"]);
+        const usePath = relayPresent(input, "path"), useName = relayPresent(input, "name");
+        if (usePath && useName) relayIssue("参数无效", "path 与 name 不能同时使用");
+        if (relayPresent(input, "version") && !useName) relayIssue("参数无效", "version 只能与 name 一起使用");
+        const offset = input.offset === undefined ? 0 : relayUint(input.offset, "offset", 0);
+        const version = relayPresent(input, "version") ? relayUint(input.version, "version", 1) : undefined;
+        const name = useName ? relayLogicalName(input.name) : undefined;
+        const segments = usePath ? relayPath(input.path) : [];
+        const home = relayHome();
+        relayAbort(signal);
+        if (name !== undefined) {
+          const before = relayStorage(home.root);
+          if (!before) relayIssue("缺失", "未找到保存物");
+          const db = await relayOpenDb(home.root, true, signal, before);
+          try {
+            const saved = relayReadSaved(db, name, version);
+            return relayJson({ name, version: saved.version, ...relayTextPage(saved.content, offset) });
+          } finally { relayClose(db); }
+        }
+        const target = relayInspect(home.workspace, segments, signal);
+        if (target.kind === "file") return relayJson({ path: segments.join("/"), ...relayTextPage(relayReadFile(target, signal), offset) });
+        const page = relayFilePage(relayList(home.workspace, segments, signal), offset);
+        if (segments.length) {
+          return relayJson({ path: segments.join("/"), files: page.files, offset,
+            ...(page.more ? { nextOffset: offset + RELAY_DIR_PAGE } : {}) });
+        }
+        const before = relayStorage(home.root);
+        let saved: { saved: Array<{ name: string; version: number }>; more: boolean } = { saved: [], more: false };
+        if (before) {
+          const db = await relayOpenDb(home.root, true, signal, before);
+          try { saved = relaySavedPage(db, offset); } finally { relayClose(db); }
+        }
+        return relayJson({ path: ".", files: page.files, saved: saved.saved, offset,
+          ...(page.more || saved.more ? { nextOffset: offset + RELAY_DIR_PAGE } : {}) });
+      } catch (error) { throw relayFailure("relay_read", error); }
+    },
+  });
+
+  pi.registerTool({
+    name: "relay_save", label: "保存文本",
+    description: "按逻辑名称追加保存任意 UTF-8 文本。更新必须提供当前版本号作为 base，默认 0 仅新建；冲突不修改并报告当前版本。旧版本保留可读。",
+    promptSnippet: "按需追加保存文本，并在更新时提供当前版本",
+    parameters: { type: "object", additionalProperties: false, required: ["name", "content"], properties: {
+      name: { type: "string", minLength: 1, maxLength: 240, description: "任意逻辑名称，不超过 240 个 Unicode 字符且不含控制符" },
+      content: { type: "string", description: "任意 UTF-8 文本，不含 NUL，编码后不超过 64KiB" },
+      base: { type: "integer", minimum: 0, description: "更新所基于的当前版本号；默认 0 仅新建，不会覆盖旧版本" },
+    }},
+    async execute(_toolCallId: string, params: any, signal?: any) {
+      try {
+        relayAbort(signal);
+        const input = relayObject(params);
+        relayKeys(input, ["name", "content", "base"]);
+        const name = relayLogicalName(input.name), content = relayContent(input.content);
+        const base = input.base === undefined ? 0 : relayUint(input.base, "base", 0);
+        const home = relayHome();
+        relayAbort(signal);
+        const before = relayStorage(home.root);
+        if (!before && base !== 0) relayIssue("版本冲突", "当前版本为 0");
+        const db = await relayOpenDb(home.root, false, signal, before);
+        try {
+          const hasTable = relayHasSavedTable(db);
+          const current = hasTable ? relayMaxVersion(db, name) : 0;
+          if (current !== base) relayIssue("版本冲突", `当前版本为 ${current}`);
+          if (!hasTable) {
+            relayAbort(signal);
+            db.exec("CREATE TABLE IF NOT EXISTS saved (name TEXT, version INTEGER, content TEXT, PRIMARY KEY(name,version))");
+          }
+          if (current >= Number.MAX_SAFE_INTEGER) relayIssue("超限", "版本号已达上限");
+          relayAbort(signal);
+          try {
+            const result = db.prepare("INSERT INTO saved (name,version,content) VALUES (?,?,?)").run(name, current + 1, content);
+            if (Number(result.changes) !== 1) throw new Error("unexpected insert count");
+          } catch (error) {
+            if (relayConstraint(error)) relayIssue("版本冲突", `当前版本为 ${relayMaxVersion(db, name)}`);
+            throw error;
+          }
+          return relayJson({ name, version: current + 1 });
+        } finally { relayClose(db); }
+      } catch (error) { throw relayFailure("relay_save", error); }
+    },
+  });
+}
+
+const RELAY_DIR_PAGE = 50, RELAY_TEXT_PAGE = 16384, RELAY_FILE_BYTES = 1024 * 1024;
+const RELAY_SAVE_BYTES = 64 * 1024, RELAY_NAME_CHARS = 240;
+const RELAY_RESERVED = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$|clock\$)$/i;
+class RelayIssue extends Error {}
+let relaySqliteModule: Promise<any> | undefined;
+
+function relayIssue(category: string, detail: string): never { throw new RelayIssue(`${category}：${detail}`); }
+function relayFailure(tool: string, error: unknown): Error {
+  return error instanceof RelayIssue ? new Error(`${tool} ${error.message}`) : new Error(`${tool} 操作失败：资源暂时不可用`);
+}
+function relayAbort(signal: any) { if (signal?.aborted) relayIssue("已中止", "工具调用已取消"); }
+function relayJson(result: Record<string, unknown>) { return { content: [{ type: "text", text: JSON.stringify(result) }] }; }
+function relayObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) relayIssue("参数无效", "参数必须是对象");
+  return value as Record<string, unknown>;
+}
+function relayKeys(value: Record<string, unknown>, allowed: readonly string[]) {
+  if (Object.keys(value).some((key) => !allowed.includes(key))) relayIssue("参数无效", "包含不支持的字段");
+}
+function relayPresent(value: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key) && value[key] !== undefined;
+}
+function relayText(value: unknown, field: string): string {
+  if (typeof value !== "string" || presentationHasUnpairedSurrogate(value)) relayIssue("参数无效", `${field} 必须是有效的 Unicode 字符串`);
+  return value;
+}
+function relayUint(value: unknown, field: string, min: number): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) relayIssue("参数无效", `${field} 必须是${min ? "正" : "非负"}整数`);
+  return value;
+}
+function relayValidName(name: string): boolean {
+  return name.length > 0 && Array.from(name).length <= RELAY_NAME_CHARS && !/\p{Cc}|[\u2028\u2029]/u.test(name) && !presentationHasUnpairedSurrogate(name);
+}
+function relayLogicalName(value: unknown): string {
+  const name = relayText(value, "name");
+  if (Array.from(name).length > RELAY_NAME_CHARS) relayIssue("超限", `name 超过 ${RELAY_NAME_CHARS} 个 Unicode 字符`);
+  if (!relayValidName(name)) relayIssue("参数无效", "name 必须非空且不含控制符");
+  return name;
+}
+function relayContent(value: unknown): string {
+  const content = relayText(value, "content");
+  if (content.includes("\0")) relayIssue("参数无效", "content 不能包含 NUL");
+  if (Buffer.byteLength(content, "utf8") > RELAY_SAVE_BYTES) relayIssue("超限", "content 超过 64KiB");
+  return content;
+}
+function relaySegmentOk(segment: string): boolean {
+  if (!segment || segment.startsWith(".") || /[\\/:]/.test(segment) || /[\u0000-\u001f\u007f-\u009f]/u.test(segment) ||
+      presentationHasUnpairedSurrogate(segment) || /[ .]$/u.test(segment)) return false;
+  return !RELAY_RESERVED.test(segment.split(".", 1)[0].replace(/ +$/u, ""));
+}
+function relayPath(value: unknown): string[] {
+  const raw = relayText(value, "path");
+  if (raw === ".") return [];
+  if (!raw || raw.includes("\0") || path.win32.isAbsolute(raw) || path.posix.isAbsolute(raw) || /^[\\/]/.test(raw)) {
+    relayIssue("越界", "path 必须是工作区内的相对路径");
+  }
+  const segments = raw.split(/[\\/]/);
+  if (segments[0] === ".") segments.shift();
+  if (segments[segments.length - 1] === "") segments.pop();
+  if (!segments.every(relaySegmentOk)) relayIssue("越界", "path 包含不允许的段或字符");
+  return segments;
+}
+function relaySamePath(left: string, right: string): boolean {
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+function relayNeed<T>(run: () => T): T {
+  try { return run(); } catch (error: any) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") relayIssue("缺失", "目标不存在");
+    throw error;
+  }
+}
+function relayHome(): { root: string; workspace: string } {
+  const raw = process.env.RELAY_HOME;
+  if (typeof raw !== "string" || !raw || raw.includes("\0") || !path.isAbsolute(raw)) relayIssue("越界", "RELAY_HOME 必须是绝对路径");
+  const root = relayNeed(() => fs.realpathSync.native(raw));
+  if (!fs.statSync(root).isDirectory()) relayIssue("越界", "RELAY_HOME 必须是目录");
+  const rawWorkspace = process.env.RELAY_WORKSPACE;
+  if (typeof rawWorkspace !== "string" || !rawWorkspace || rawWorkspace.includes("\0") || !path.isAbsolute(rawWorkspace)) {
+    relayIssue("越界", "RELAY_WORKSPACE 必须是已设置的绝对路径");
+  }
+  const expected = rawWorkspace, stat = relayNeed(() => fs.lstatSync(expected, { bigint: true }));
+  if (stat.isSymbolicLink() || !stat.isDirectory()) relayIssue("越界", "工作区必须是真实非链接目录");
+  const workspace = relayNeed(() => fs.realpathSync.native(expected)), cwd = relayNeed(() => fs.realpathSync.native(process.cwd()));
+  if (!relaySamePath(workspace, expected)) relayIssue("越界", "工作区发生跳转或别名");
+  if (!relaySamePath(cwd, workspace)) relayIssue("越界", "当前工作目录与 RELAY_WORKSPACE 不一致");
+  return { root, workspace };
+}
+function relayInspect(workspace: string, segments: string[], signal: any): { kind: "dir"; abs: string } | { kind: "file"; abs: string; stat: any } {
+  let current = workspace;
+  for (let index = 0; index < segments.length; index += 1) {
+    relayAbort(signal);
+    const next = path.join(current, segments[index]), expected = path.join(workspace, ...segments.slice(0, index + 1));
+    const stat = relayNeed(() => fs.lstatSync(next, { bigint: true }));
+    if (stat.isSymbolicLink()) relayIssue("越界", "路径不能包含链接");
+    const real = relayNeed(() => fs.realpathSync.native(next));
+    if (!relaySamePath(real, expected)) relayIssue("越界", "路径发生跳转或别名");
+    if (index < segments.length - 1) { if (!stat.isDirectory()) relayIssue("缺失", "上级路径不是目录"); }
+    else if (stat.isDirectory()) return { kind: "dir", abs: real };
+    else if (!stat.isFile() || stat.nlink !== 1n) relayIssue("越界", "目标必须是非链接、无硬链接的普通文件或目录");
+    else if (stat.size > BigInt(RELAY_FILE_BYTES)) relayIssue("超限", "文件超过 1MiB");
+    else return { kind: "file", abs: real, stat };
+    current = real;
+  }
+  return { kind: "dir", abs: workspace };
+}
+function relayReadFile(target: { abs: string; stat: any }, signal: any): string {
+  let fd: number | undefined;
+  try {
+    const before = target.stat;
+    fd = fs.openSync(target.abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    relayAbort(signal);
+    if (!relaySamePath(fs.realpathSync.native(target.abs), target.abs)) relayIssue("越界", "文件发生跳转或别名");
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size) {
+      relayIssue("越界", "文件在打开时发生变化");
+    }
+    if (opened.size > BigInt(RELAY_FILE_BYTES)) relayIssue("超限", "文件超过 1MiB");
+    const buffer = Buffer.allocUnsafe(RELAY_FILE_BYTES + 1);
+    let total = 0;
+    while (total <= RELAY_FILE_BYTES) {
+      relayAbort(signal);
+      const read = fs.readSync(fd, buffer, total, Math.min(65536, RELAY_FILE_BYTES + 1 - total), total);
+      if (read === 0) break;
+      total += read;
+    }
+    if (total > RELAY_FILE_BYTES) relayIssue("超限", "文件超过 1MiB");
+    const closed = fs.fstatSync(fd, { bigint: true });
+    if (closed.dev !== opened.dev || closed.ino !== opened.ino || closed.size !== opened.size || closed.nlink !== opened.nlink) {
+      relayIssue("越界", "文件在读取时发生变化");
+    }
+    let text: string;
+    try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, total)); }
+    catch { relayIssue("越界", "文件不是有效 UTF-8"); }
+    if (text.includes("\0")) relayIssue("越界", "文件包含 NUL");
+    relayAbort(signal);
+    return text;
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+  }
+}
+function relayList(workspace: string, segments: string[], signal: any): string[] {
+  const directory = path.join(workspace, ...segments), files: string[] = [];
+  for (const name of fs.readdirSync(directory)) {
+    relayAbort(signal);
+    if (!relaySegmentOk(name)) continue;
+    const abs = path.join(directory, name);
+    let stat: any, real: string;
+    try { stat = fs.lstatSync(abs, { bigint: true }); } catch { continue; }
+    if (stat.isSymbolicLink()) continue;
+    try { real = fs.realpathSync.native(abs); } catch { continue; }
+    if (!relaySamePath(real, path.join(workspace, ...segments, name))) continue;
+    if (stat.isDirectory()) files.push(`${name}/`);
+    else if (stat.isFile() && stat.nlink === 1n && stat.size <= BigInt(RELAY_FILE_BYTES)) files.push(name);
+  }
+  return files.sort();
+}
+function relayFilePage(files: string[], offset: number): { files: string[]; more: boolean } {
+  const end = Math.min(files.length, offset + RELAY_DIR_PAGE);
+  return { files: files.slice(offset, end), more: end < files.length };
+}
+function relayTextPage(content: string, offset: number): { content: string; offset: number; nextOffset?: number } {
+  const chars = Array.from(content), end = Math.min(chars.length, offset + RELAY_TEXT_PAGE);
+  return { content: chars.slice(offset, end).join(""), offset, ...(end < chars.length ? { nextOffset: end } : {}) };
+}
+function relayStoredFile(root: string, name: string): any | null {
+  const abs = path.join(root, name);
+  let stat: any;
+  try { stat = fs.lstatSync(abs, { bigint: true }); } catch (error: any) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n) relayIssue("越界", "保存区文件必须是单链普通文件");
+  if (!relaySamePath(fs.realpathSync.native(abs), abs)) relayIssue("越界", "保存区文件发生跳转或别名");
+  return stat;
+}
+function relayStorage(root: string): any | null {
+  const main = relayStoredFile(root, "work.sqlite");
+  for (const suffix of ["-journal", "-wal", "-shm"]) relayStoredFile(root, `work.sqlite${suffix}`);
+  return main;
+}
+function relayLoadSqlite(): Promise<any> {
+  relaySqliteModule ??= import("node:sqlite");
+  return relaySqliteModule;
+}
+async function relayOpenDb(root: string, readOnly: boolean, signal: any, before: any): Promise<any> {
+  if (readOnly && !before) return null;
+  relayAbort(signal);
+  const sqlite = await relayLoadSqlite();
+  relayAbort(signal);
+  let db: any;
+  const file = path.join(root, "work.sqlite");
+  try {
+    db = readOnly ? new sqlite.DatabaseSync(file, { readOnly: true }) : new sqlite.DatabaseSync(file);
+    const after = relayStorage(root);
+    if (!after || (before && (after.dev !== before.dev || after.ino !== before.ino))) relayIssue("越界", "保存区文件在打开时发生变化");
+    return db;
+  } catch (error) { if (db) relayClose(db); throw error; }
+}
+function relayClose(db: any) { if (db) try { db.close(); } catch {} }
+function relayHasSavedTable(db: any): boolean {
+  return db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type='table' AND name='saved'").get() !== undefined;
+}
+function relaySavedPage(db: any, offset: number): { saved: Array<{ name: string; version: number }>; more: boolean } {
+  if (!db || !relayHasSavedTable(db)) return { saved: [], more: false };
+  const rows = db.prepare("SELECT name, MAX(version) AS version FROM saved GROUP BY name ORDER BY name LIMIT ? OFFSET ?").all(RELAY_DIR_PAGE + 1, offset);
+  const saved = rows.slice(0, RELAY_DIR_PAGE).map((row: any) => {
+    if (typeof row.name !== "string" || !relayValidName(row.name) || typeof row.version !== "number" || !Number.isSafeInteger(row.version) || row.version < 1) {
+      relayIssue("越界", "保存区元数据无效");
+    }
+    return { name: row.name, version: row.version };
+  });
+  return { saved, more: rows.length > RELAY_DIR_PAGE };
+}
+function relayReadSaved(db: any, name: string, version?: number): { content: string; version: number } {
+  if (!db || !relayHasSavedTable(db)) relayIssue("缺失", "未找到保存物");
+  const row = version === undefined
+    ? db.prepare("SELECT content, version FROM saved WHERE name=? ORDER BY version DESC LIMIT 1").get(name)
+    : db.prepare("SELECT content, version FROM saved WHERE name=? AND version=?").get(name, version);
+  if (!row) relayIssue("缺失", version === undefined ? "未找到保存物" : `未找到版本 ${version}`);
+  if (typeof row.content !== "string" || typeof row.version !== "number" || !Number.isSafeInteger(row.version) || row.version < 1 ||
+      row.content.includes("\0") || presentationHasUnpairedSurrogate(row.content)) relayIssue("越界", "保存内容无效");
+  if (Buffer.byteLength(row.content, "utf8") > RELAY_SAVE_BYTES) relayIssue("超限", "保存内容超过 64KiB");
+  return { content: row.content, version: row.version };
+}
+function relayMaxVersion(db: any, name: string): number {
+  const row = db.prepare("SELECT COALESCE(MAX(version),0) AS current FROM saved WHERE name=?").get(name);
+  if (typeof row?.current !== "number" || !Number.isSafeInteger(row.current) || row.current < 0) relayIssue("越界", "保存区版本状态无效");
+  return row.current;
+}
+function relayConstraint(error: unknown): boolean {
+  const value = error as any;
+  return (typeof value?.errcode === "number" && (value.errcode & 0xff) === 19) ||
+    (typeof value?.errstr === "string" && value.errstr.toLowerCase().includes("constraint")) ||
+    (typeof value?.message === "string" && value.message.toLowerCase().includes("constraint failed"));
 }

@@ -4,6 +4,7 @@ use crate::presentation::{
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const SESSION_ID: &str = "relay-manager";
@@ -26,16 +27,21 @@ pub struct View {
 pub struct Manager {
     core: Core,
     pi: Option<Pi>,
+    fresh_sessions: Option<std::path::PathBuf>,
+    workspace: PathBuf,
 }
 
 impl Manager {
-    pub fn new() -> Self {
+    pub fn with_workspace(workspace: PathBuf) -> Result<Self, String> {
+        let workspace = crate::settings::validate_workspace(&workspace)?;
         let mut manager = Self {
             core: Core::new(),
             pi: None,
+            fresh_sessions: None,
+            workspace,
         };
         manager.start_transport();
-        manager
+        Ok(manager)
     }
 
     pub fn tick(&mut self) -> bool {
@@ -100,7 +106,7 @@ impl Manager {
         if let Some(pi) = self.pi.take() {
             drop(pi);
         }
-        match Pi::start() {
+        match Pi::start(&mut self.fresh_sessions, &self.workspace) {
             Ok(pi) => {
                 self.pi = Some(pi);
                 self.core.begin_restore(now);
@@ -136,7 +142,7 @@ impl Manager {
 
     fn start_transport(&mut self) {
         let now = Instant::now();
-        match Pi::start() {
+        match Pi::start(&mut self.fresh_sessions, &self.workspace) {
             Ok(pi) => {
                 self.pi = Some(pi);
                 self.core.begin_restore(now);

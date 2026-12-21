@@ -1,12 +1,12 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-mod composer;
+mod desktop;
 mod manager;
 mod pi;
 mod presentation;
-mod surface;
-mod workbench;
+mod settings;
+mod widgets;
 
-fn main() {
-    workbench::run();
+fn main() -> iced::Result {
+    desktop::run()
 }
