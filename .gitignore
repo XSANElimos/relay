@@ -1,3 +1,8 @@
 /target/
 *.pdb
 
+# Relay local test evidence and deployment staging
+/target/iced-evidence/runs/
+/target/ui-evidence/
+.relay-test-artifacts/
+*.tmp-relay
